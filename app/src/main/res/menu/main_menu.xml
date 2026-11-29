@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/menu_new_tab" android:title="Tab Baru"/>
+    <item android:id="@+id/menu_new_incognito" android:title="Tab Incognito"/>
+    <item android:id="@+id/menu_bookmark_add" android:title="Tambah Bookmark"/>
+    <item android:id="@+id/menu_bookmarks" android:title="Bookmark"/>
+    <item android:id="@+id/menu_history" android:title="Riwayat"/>
+    <item android:id="@+id/menu_find" android:title="Cari di Halaman"/>
+    <item android:id="@+id/menu_desktop_site" android:title="Situs Desktop" android:checkable="true"/>
+    <item android:id="@+id/menu_devtools" android:title="Console (F12)"/>
+    <item android:id="@+id/menu_share" android:title="Bagikan"/>
+    <item android:id="@+id/menu_search_engine" android:title="Mesin Pencari"/>
+</menu>

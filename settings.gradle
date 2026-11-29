@@ -1,0 +1,2 @@
+rootProject.name = "BrowserPro"
+include ':app'
