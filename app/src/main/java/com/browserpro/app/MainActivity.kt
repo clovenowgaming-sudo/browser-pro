@@ -3,12 +3,15 @@ package com.browserpro.app
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.text.SpannableStringBuilder
 import android.text.style.ForegroundColorSpan
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.View
@@ -18,6 +21,7 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -41,6 +45,8 @@ class MainActivity : AppCompatActivity() {
 
     private val consoleLog = SpannableStringBuilder()
     private val networkLog = SpannableStringBuilder()
+    private var lastElementsHtml = ""
+    private val MAX_DISPLAY_CHARS = 300_000
 
     private var desktopMode = false
 
@@ -421,7 +427,12 @@ class MainActivity : AppCompatActivity() {
     private fun setupDevToolsPanel(view: View) {
         val tabConsole = view.findViewById<TextView>(R.id.tabConsole)
         val tabElements = view.findViewById<TextView>(R.id.tabElements)
+        val tabStyles = view.findViewById<TextView>(R.id.tabStyles)
+        val tabStorage = view.findViewById<TextView>(R.id.tabStorage)
+        val tabSources = view.findViewById<TextView>(R.id.tabSources)
         val tabNetwork = view.findViewById<TextView>(R.id.tabNetwork)
+        val btnCopy = view.findViewById<TextView>(R.id.btnCopy)
+        val btnAction = view.findViewById<TextView>(R.id.btnAction)
         val btnClear = view.findViewById<TextView>(R.id.btnClearLog)
         val btnClose = view.findViewById<TextView>(R.id.btnCloseDevTools)
         val etInput = view.findViewById<EditText>(R.id.etConsoleInput)
@@ -429,14 +440,29 @@ class MainActivity : AppCompatActivity() {
 
         tabConsole.setOnClickListener { selectDevToolsTab("console") }
         tabElements.setOnClickListener { selectDevToolsTab("elements") }
+        tabStyles.setOnClickListener { selectDevToolsTab("styles") }
+        tabStorage.setOnClickListener { selectDevToolsTab("storage") }
+        tabSources.setOnClickListener { selectDevToolsTab("sources") }
         tabNetwork.setOnClickListener { selectDevToolsTab("network") }
         btnClose.setOnClickListener { toggleDevTools() }
+        btnCopy.setOnClickListener { copyCurrentLogToClipboard() }
+
+        btnAction.setOnClickListener {
+            when (currentDevToolsTab) {
+                "elements" -> openEditElementsDialog()
+                "styles" -> openAddCssDialog()
+            }
+        }
+
         btnClear.setOnClickListener {
             when (currentDevToolsTab) {
-                "console" -> consoleLog.clear()
-                "network" -> networkLog.clear()
+                "console" -> { consoleLog.clear(); renderDevToolsContent() }
+                "network" -> { networkLog.clear(); renderDevToolsContent() }
+                "elements" -> fetchElements()
+                "sources" -> fetchSources()
+                "styles" -> resetCustomCss()
+                "storage" -> clearStorageAll()
             }
-            renderDevToolsContent()
         }
 
         val runJs = {
@@ -462,21 +488,204 @@ class MainActivity : AppCompatActivity() {
         val view = devToolsView ?: return
         val inputBar = view.findViewById<View>(R.id.consoleInputBar)
         inputBar.visibility = if (tab == "console") View.VISIBLE else View.GONE
+
         val highlight = android.graphics.Color.parseColor("#FFFFFF")
         val normal = android.graphics.Color.parseColor("#AAAAAA")
         view.findViewById<TextView>(R.id.tabConsole).setTextColor(if (tab == "console") highlight else normal)
         view.findViewById<TextView>(R.id.tabElements).setTextColor(if (tab == "elements") highlight else normal)
+        view.findViewById<TextView>(R.id.tabStyles).setTextColor(if (tab == "styles") highlight else normal)
+        view.findViewById<TextView>(R.id.tabStorage).setTextColor(if (tab == "storage") highlight else normal)
+        view.findViewById<TextView>(R.id.tabSources).setTextColor(if (tab == "sources") highlight else normal)
         view.findViewById<TextView>(R.id.tabNetwork).setTextColor(if (tab == "network") highlight else normal)
 
-        if (tab == "elements") {
-            currentWebView()?.evaluateJavascript(
-                "(function(){return document.documentElement.outerHTML;})();"
-            ) { result ->
-                val tv = view.findViewById<TextView>(R.id.tvLog)
-                tv.text = unescapeJs(result)
+        val btnAction = view.findViewById<TextView>(R.id.btnAction)
+        val btnClear = view.findViewById<TextView>(R.id.btnClearLog)
+
+        when (tab) {
+            "elements" -> {
+                btnAction.visibility = View.VISIBLE; btnAction.text = "Edit"
+                btnClear.visibility = View.VISIBLE; btnClear.text = "Refresh"
+                fetchElements()
             }
-        } else {
-            renderDevToolsContent()
+            "styles" -> {
+                btnAction.visibility = View.VISIBLE; btnAction.text = "+ CSS"
+                btnClear.visibility = View.VISIBLE; btnClear.text = "Reset"
+                fetchStyles()
+            }
+            "storage" -> {
+                btnAction.visibility = View.GONE
+                btnClear.visibility = View.VISIBLE; btnClear.text = "Hapus"
+                fetchStorage()
+            }
+            "sources" -> {
+                btnAction.visibility = View.GONE
+                btnClear.visibility = View.VISIBLE; btnClear.text = "Refresh"
+                fetchSources()
+            }
+            else -> {
+                btnAction.visibility = View.GONE
+                btnClear.visibility = View.VISIBLE; btnClear.text = "Clear"
+                renderDevToolsContent()
+            }
+        }
+    }
+
+    private fun safeDisplay(raw: String): String {
+        return if (raw.length > MAX_DISPLAY_CHARS)
+            raw.substring(0, MAX_DISPLAY_CHARS) + "\n\n... (dipotong, konten terlalu panjang)"
+        else raw
+    }
+
+    private fun jsQuote(s: String): String = JSONObject.quote(s)
+
+    private fun copyCurrentLogToClipboard() {
+        val view = devToolsView ?: return
+        val text = view.findViewById<TextView>(R.id.tvLog).text.toString()
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("devtools", text))
+        Toast.makeText(this, "Disalin ke clipboard", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun fetchElements() {
+        val view = devToolsView ?: return
+        val tv = view.findViewById<TextView>(R.id.tvLog)
+        currentWebView()?.evaluateJavascript(
+            "(function(){return document.documentElement.outerHTML;})();"
+        ) { result ->
+            lastElementsHtml = unescapeJs(result)
+            if (currentDevToolsTab == "elements") tv.text = safeDisplay(lastElementsHtml)
+        }
+    }
+
+    private fun openEditElementsDialog() {
+        val input = EditText(this)
+        input.setText(lastElementsHtml)
+        input.minLines = 10
+        input.maxLines = 20
+        input.gravity = Gravity.TOP
+        val scroll = ScrollView(this)
+        scroll.addView(input)
+        AlertDialog.Builder(this)
+            .setTitle("Edit HTML (hanya lokal, hilang saat reload)")
+            .setView(scroll)
+            .setPositiveButton("Terapkan") { _, _ ->
+                val edited = input.text.toString()
+                currentWebView()?.evaluateJavascript(
+                    "(function(){ try { document.documentElement.outerHTML = ${jsQuote(edited)}; return 'ok'; } " +
+                        "catch(e) { return 'error: ' + e.message; } })();"
+                ) { result ->
+                    val r = unescapeJs(result)
+                    if (r.startsWith("error")) {
+                        Toast.makeText(this, r, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "Perubahan diterapkan (lokal)", Toast.LENGTH_SHORT).show()
+                    }
+                    fetchElements()
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun fetchStyles() {
+        val view = devToolsView ?: return
+        val tv = view.findViewById<TextView>(R.id.tvLog)
+        currentWebView()?.evaluateJavascript(
+            "(function(){var t=document.getElementById('__browserpro_style__'); return t ? t.innerHTML : '';})();"
+        ) { result ->
+            val css = unescapeJs(result)
+            if (currentDevToolsTab == "styles") {
+                tv.text = if (css.isBlank())
+                    "/* Belum ada CSS kustom.\n   Tekan \"+ CSS\" untuk menambahkan gaya baru.\n   Perubahan hanya berlaku lokal, hilang saat reload. */"
+                else css
+            }
+        }
+    }
+
+    private fun openAddCssDialog() {
+        val input = EditText(this)
+        input.hint = "contoh: body { background: #000; color: #0f0; }"
+        input.minLines = 6
+        input.maxLines = 14
+        input.gravity = Gravity.TOP
+        val scroll = ScrollView(this)
+        scroll.addView(input)
+        AlertDialog.Builder(this)
+            .setTitle("Tambah CSS (hanya lokal)")
+            .setView(scroll)
+            .setPositiveButton("Terapkan") { _, _ ->
+                val css = input.text.toString()
+                if (css.isNotBlank()) {
+                    currentWebView()?.evaluateJavascript(
+                        "(function(css){ var t=document.getElementById('__browserpro_style__'); " +
+                            "if(!t){ t=document.createElement('style'); t.id='__browserpro_style__'; document.head.appendChild(t); } " +
+                            "t.innerHTML += css; })(${jsQuote(css)});"
+                    ) { fetchStyles() }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun resetCustomCss() {
+        currentWebView()?.evaluateJavascript(
+            "(function(){var t=document.getElementById('__browserpro_style__'); if(t) t.remove();})();"
+        ) { fetchStyles() }
+    }
+
+    private fun fetchStorage() {
+        val view = devToolsView ?: return
+        val tv = view.findViewById<TextView>(R.id.tvLog)
+        val js = """
+            (function(){
+                var out = '== localStorage ==\n';
+                try { for (var i=0;i<localStorage.length;i++){ var k=localStorage.key(i); out += k + ' = ' + localStorage.getItem(k) + '\n'; } }
+                catch(e) { out += '(tidak bisa diakses)\n'; }
+                out += '\n== sessionStorage ==\n';
+                try { for (var i=0;i<sessionStorage.length;i++){ var k=sessionStorage.key(i); out += k + ' = ' + sessionStorage.getItem(k) + '\n'; } }
+                catch(e) { out += '(tidak bisa diakses)\n'; }
+                out += '\n== cookies ==\n' + document.cookie;
+                return out;
+            })();
+        """.trimIndent()
+        currentWebView()?.evaluateJavascript(js) { result ->
+            if (currentDevToolsTab == "storage") tv.text = safeDisplay(unescapeJs(result))
+        }
+    }
+
+    private fun clearStorageAll() {
+        val js = """
+            (function(){
+                try { localStorage.clear(); } catch(e) {}
+                try { sessionStorage.clear(); } catch(e) {}
+                document.cookie.split(';').forEach(function(c){
+                    document.cookie = c.replace(/^ +/, '').replace(/=.*/, '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/');
+                });
+            })();
+        """.trimIndent()
+        currentWebView()?.evaluateJavascript(js) {
+            Toast.makeText(this, "Storage & cookie dibersihkan (lokal)", Toast.LENGTH_SHORT).show()
+            fetchStorage()
+        }
+    }
+
+    private fun fetchSources() {
+        val view = devToolsView ?: return
+        val tv = view.findViewById<TextView>(R.id.tvLog)
+        val js = """
+            (function(){
+                var out = '';
+                var scripts = document.getElementsByTagName('script');
+                for (var i=0;i<scripts.length;i++){
+                    var s = scripts[i];
+                    if (s.src) { out += '[eksternal] ' + s.src + '\n'; }
+                    else if (s.innerHTML.trim().length) { out += '[inline #' + i + ']\n' + s.innerHTML + '\n\n'; }
+                }
+                return out || '(tidak ada script ditemukan)';
+            })();
+        """.trimIndent()
+        currentWebView()?.evaluateJavascript(js) { result ->
+            if (currentDevToolsTab == "sources") tv.text = safeDisplay(unescapeJs(result))
         }
     }
 
